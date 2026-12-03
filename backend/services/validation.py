@@ -15,7 +15,7 @@ from backend.services.spatial import detect_overlaps, evaluate_gmw_baseline
 from backend.services.sufficiency import evaluate_sufficiency
 from backend.services.verdict import evaluate_verdict
 
-VERDICT_LABELS = ["CONSISTENT", "CONTRADICTED", "INCONCLUSIVE", "NOT YET VERIFIABLE", "DISPUTED"]
+VERDICT_LABELS = ["CONSISTENT", "CONTRADICTED", "NOT YET VERIFIABLE", "DISPUTED"]
 
 _VALIDATION_CACHE: dict[str, Any] | None = None
 

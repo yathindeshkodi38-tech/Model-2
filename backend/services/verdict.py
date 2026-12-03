@@ -1,4 +1,4 @@
-"""Evidence-based five-verdict decision engine with scientific explanations and carbon bounds."""
+"""Evidence-based four-verdict decision engine with scientific explanations and carbon bounds."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ def _compute_indicative_carbon(
     area_ha: float,
     age_months: float,
     verdict: str,
+    withholding_reason: str,
 ) -> dict[str, Any]:
     """Estimate wide-uncertainty indicative tCO2e range only for CONSISTENT claims."""
     years = max(1.0, min(age_months / 12.0, 7.0))
@@ -39,23 +40,14 @@ def _compute_indicative_carbon(
             "uncertainty_note": "Indicative range only; not a substitute for field allometry or sediment carbon cores.",
         }
 
-    if verdict == "DISPUTED":
-        reason = "Withheld: overlapping boundary dispute — carbon attribution paused pending adjudication."
-    elif verdict == "NOT YET VERIFIABLE":
-        reason = "Withheld: insufficient optical evidence (below 55/100 sufficiency gate or <14 months post-planting)."
-    elif verdict == "INCONCLUSIVE":
-        reason = "Withheld: satellite observations are inconclusive or DiD baseline assumptions are unsatisfied."
-    else:
-        reason = "Withheld: direct baseline or physical surface contradiction — no verifiable additional sequestration."
-
     return {
         "status": "withheld",
-        "withheld_reason": reason,
+        "withheld_reason": withholding_reason,
         "estimate_tco2e_low": None,
         "estimate_tco2e_mid": None,
         "estimate_tco2e_high": None,
         "unit": "tCO2e",
-        "assumptions": [reason],
+        "assumptions": [],
         "uncertainty_note": "Carbon estimate is withheld until verification criteria and boundary clarity are met.",
     }
 
@@ -72,8 +64,8 @@ def evaluate_verdict(
     1. DISPUTED: Spatial polygon intersection with another registered claim.
     2. NOT YET VERIFIABLE: Evidence sufficiency < 55, < 14 months age, or < 2 post-planting scenes.
     3. CONTRADICTED: Direct, reliable contradiction (pre-existing GMW >= 40%, open water, persistent barren mudflat >= 24mo, already dense canopy >= 0.55 pre-NDVI, or valid statistically significant negative DiD).
-    4. CONSISTENT: Low baseline + valid DiD assumptions + strong positive DiD gain (>= +0.08, z >= 1.5, post NDVI >= 0.25).
-    5. INCONCLUSIVE: Observations exist and pass sufficiency, but DiD assumptions fail or spectral signal is too weak/ambiguous to confirm or falsify the claim.
+    4. CONSISTENT: Low baseline + valid DiD assumptions + DiD gain >= +0.08, z >= 1.5, and post NDVI >= 0.25.
+    Ambiguous signals and failed DiD assumptions also return NOT YET VERIFIABLE.
     """
     overlap_ids = overlap_info["overlap_ids"]
     gmw_pct = gmw_eval["gmw_baseline_overlap_pct"]
@@ -96,6 +88,8 @@ def evaluate_verdict(
         "10m multispectral imagery cannot directly measure below-ground sediment organic carbon stocks.",
         "Species composition and sapling survival density require on-site transect verification.",
     ]
+
+    ambiguous_evidence = False
 
     # 1. Spatial overlap detected -> DISPUTED
     if overlap_ids:
@@ -184,7 +178,6 @@ def evaluate_verdict(
         and (pre_ndvi is None or pre_ndvi < 0.50)
         and did >= DID_POSITIVE_THRESHOLD
         and z_score >= Z_SCORE_POSITIVE_THRESHOLD
-        and delta_claim >= 0.06
         and (post_ndvi is not None and post_ndvi >= 0.25)
     ):
         verdict = "CONSISTENT"
@@ -198,9 +191,9 @@ def evaluate_verdict(
             f"Post-planting NDVI rose from {pre_ndvi:.2f} to {post_ndvi:.2f} (Δ = {delta_claim:+.2f} vs. {counterfactual['delta_controls_mean']:+.2f} in controls).",
         ]
 
-    # 5. Observations exist & sufficiency >= 55, but DiD invalid or signal ambiguous -> INCONCLUSIVE
     else:
-        verdict = "INCONCLUSIVE"
+        verdict = "NOT YET VERIFIABLE"
+        ambiguous_evidence = True
         if not did_valid:
             summary = (
                 f"Evidence sufficiency is {sufficiency['score_0_100']:.1f}/100, but counterfactual DiD assumptions "
@@ -211,27 +204,30 @@ def evaluate_verdict(
                 *did_issues,
                 f"Raw plot NDVI shifted {delta_claim:+.2f} (pre={pre_ndvi:.2f}, post={post_ndvi:.2f}) across {pre_obs} pre / {post_obs} post scenes."
                 if pre_ndvi is not None and post_ndvi is not None
-                else f"Observed {post_obs} post-planting acquisitions with post-NDVI={post_ndvi:.2f}.",
+                else f"Observed {post_obs} post-planting acquisitions.",
             ]
         else:
             summary = (
-                f"Valid observations show a weak or statistically ambiguous NDVI signal (ΔNDVI = {delta_claim:+.2f}, "
-                f"DiD = {did:+.2f}, z = {z_score:.2f}); insufficient to confirm restoration or conclude falsification."
+                f"Plot NDVI changed by {delta_claim:+.2f}. "
+                f"Gain after accounting for comparison plots was {did:+.2f} ({DID_POSITIVE_THRESHOLD:+.2f} required), "
+                f"with a z-score of {z_score:.2f} ({Z_SCORE_POSITIVE_THRESHOLD:.2f} required)."
             )
             evidence_supports = [
                 gmw_eval["assessment"],
                 f"Observed post-planting NDVI ({post_ndvi:.2f} vs pre {pre_ndvi:.2f}) changed by {delta_claim:+.2f} against control Δ of {counterfactual['delta_controls_mean']:+.2f}.",
-                "Signal falls in the inconclusive zone (requires higher DiD >= +0.08 & z >= 1.5 for CONSISTENT, or direct contradiction / decline for CONTRADICTED).",
+                "The vegetation signal is ambiguous (requires higher DiD >= +0.08 & z >= 1.5 for CONSISTENT, or direct contradiction / decline for CONTRADICTED).",
             ]
 
     carbon = _compute_indicative_carbon(
         area_ha=float(claim["area_hectares"]),
         age_months=age_months,
         verdict=verdict,
+        withholding_reason=" ".join(did_issues) if ambiguous_evidence and not did_valid and did_issues else summary,
     )
 
     return {
         "verdict": verdict,
+        "ambiguous_evidence": ambiguous_evidence,
         "verdict_explanation": {
             "summary": summary,
             "key_signals": evidence_supports,

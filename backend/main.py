@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from asyncio import to_thread
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -21,6 +22,7 @@ from backend.routers.ledger import router as ledger_router
 from backend.routers.validation import router as validation_router
 from backend.services.auth import get_jwt_secret
 from backend.services.evaluator import warm_cache
+from backend.services.satellite_jobs import start_worker
 from backend.services.validation import get_cached_validation_summary
 
 
@@ -42,7 +44,12 @@ async def lifespan(_: FastAPI):
     run_migrations()
     warm_cache()
     get_cached_validation_summary()
-    yield
+    stop, worker = start_worker()
+    try:
+        yield
+    finally:
+        stop.set()
+        await to_thread(worker.join, 2)
 
 
 app = FastAPI(

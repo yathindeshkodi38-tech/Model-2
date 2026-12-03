@@ -6,7 +6,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-VerdictType = Literal["CONSISTENT", "CONTRADICTED", "INCONCLUSIVE", "NOT YET VERIFIABLE", "DISPUTED"]
+VerdictType = Literal["CONSISTENT", "CONTRADICTED", "NOT YET VERIFIABLE", "DISPUTED"]
 
 
 class AuditFilters(BaseModel):

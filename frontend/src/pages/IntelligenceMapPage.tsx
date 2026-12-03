@@ -14,7 +14,7 @@ const VERDICT_FILTERS: Array<{ value: "ALL" | Verdict; label: string }> = [
   { value: "ALL", label: "All" },
   { value: "CONSISTENT", label: "Consistent" },
   { value: "CONTRADICTED", label: "Contradicted" },
-  { value: "INCONCLUSIVE", label: "Inconclusive" },
+
   { value: "NOT YET VERIFIABLE", label: "Not Yet Verifiable" },
   { value: "DISPUTED", label: "Disputed" },
 ];
@@ -159,7 +159,7 @@ export function IntelligenceMapPage({ onOpenVerification }: IntelligenceMapPageP
       ALL: claims.length,
       CONSISTENT: 0,
       CONTRADICTED: 0,
-      INCONCLUSIVE: 0,
+
       "NOT YET VERIFIABLE": 0,
       DISPUTED: 0,
     };
@@ -459,7 +459,7 @@ export function IntelligenceMapPage({ onOpenVerification }: IntelligenceMapPageP
 
       {/* Bottom-Left Compact Legend & Summary */}
       <div className="absolute bottom-4 left-4 bg-white border border-[#E2E8F0] rounded-lg px-3.5 py-2.5 z-10 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-[#475569]">
-        {(["CONSISTENT", "CONTRADICTED", "INCONCLUSIVE", "NOT YET VERIFIABLE", "DISPUTED"] as Verdict[]).map(
+        {(["CONSISTENT", "CONTRADICTED", "NOT YET VERIFIABLE", "DISPUTED"] as Verdict[]).map(
           (v) => (
             <span key={v} className="inline-flex items-center gap-1.5">
               <span

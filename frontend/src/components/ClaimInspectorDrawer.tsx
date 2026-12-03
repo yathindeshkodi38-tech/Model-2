@@ -126,7 +126,7 @@ export function ClaimInspectorDrawer({
           <p className="text-[11px] text-[#64748B] mt-2 leading-relaxed">
             {isSufficient
               ? "Meets minimum spatial, temporal, and clear-sky thresholds for counterfactual testing."
-              : "Below 55% sufficiency gate — optical record is currently inconclusive."}
+              : "Below 55% sufficiency gate — satellite evidence is currently insufficient."}
           </p>
         </div>
 

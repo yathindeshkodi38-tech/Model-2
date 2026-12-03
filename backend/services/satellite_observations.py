@@ -13,6 +13,9 @@ import json
 import math
 import os
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from functools import lru_cache
+from tempfile import NamedTemporaryFile
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -155,7 +158,7 @@ def _search_stac_seasonal_scenes(
     start_year: int = 2019,
     end_year: int | None = None,
     max_cloud_cover_pct: float = 35.0,
-) -> list[dict[str, Any]]:
+) -> tuple[list[dict[str, Any]], bool]:
     """Query EarthSearch for up to 2 clear distinct-date scenes per year (dry & post-monsoon)."""
     if end_year is None:
         end_year = date.today().year
@@ -163,38 +166,35 @@ def _search_stac_seasonal_scenes(
     today_str = date.today().isoformat()
     selected: list[dict[str, Any]] = []
     seen_dates: set[str] = set()
+    failed = False
+    windows = [
+        (f"{year}-{start}", min(f"{year}-{end}", today_str))
+        for year in range(start_year, end_year + 1)
+        for start, end in (("01-01", "05-31"), ("06-01", "12-31"))
+        if f"{year}-{start}" <= today_str
+    ]
 
-    # Two ecological windows per year: Dry season (Jan-May) and Post-monsoon/Late (Jun-Dec)
-    for yr in range(start_year, end_year + 1):
-        windows = [
-            (f"{yr}-01-01", min(f"{yr}-05-31", today_str)),
-            (f"{yr}-06-01", min(f"{yr}-12-31", today_str)),
-        ]
-        for w_start, w_end in windows:
-            if w_start > w_end:
-                continue
-            payload = {
-                "collections": ["sentinel-2-l2a"],
-                "intersects": bbox_geom,
-                "datetime": f"{w_start}T00:00:00Z/{w_end}T23:59:59Z",
-                "query": {"eo:cloud_cover": {"lt": max_cloud_cover_pct}},
-                "sortby": [{"field": "properties.eo:cloud_cover", "direction": "asc"}],
-                "limit": 5,
-            }
-            try:
-                resp = requests.post(EARTHSEARCH_STAC_URL, json=payload, timeout=15)
-                resp.raise_for_status()
-                feats = resp.json().get("features", [])
-            except Exception:
-                continue
+    def search(window: tuple[str, str]) -> list[dict[str, Any]] | None:
+        try:
+            return _search_stac_window(
+                json.dumps(bbox_geom, sort_keys=True), *window,
+                max_cloud_cover_pct, int(time.time() // 3600),
+            )
+        except requests.RequestException:
+            return None
+        except (ValueError, KeyError, TypeError):
+            return None
 
-            # Pick cleanest scene having required bands whose date isn't duplicated
-            for item in feats:
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for features in pool.map(search, windows):
+            if features is None:
+                failed = True
+                continue
+            for item in features:
                 assets = item.get("assets", {})
                 if not all(b in assets for b in ("red", "green", "nir", "swir16", "scl")):
                     continue
-                dt_iso = str(item.get("properties", {}).get("datetime", ""))
-                day = dt_iso[:10]
+                day = str(item.get("properties", {}).get("datetime", ""))[:10]
                 if not day or day in seen_dates:
                     continue
                 seen_dates.add(day)
@@ -202,7 +202,30 @@ def _search_stac_seasonal_scenes(
                 break
 
     selected.sort(key=lambda it: str(it.get("properties", {}).get("datetime", "")))
-    return selected
+    return selected, failed
+
+
+@lru_cache(maxsize=256)
+def _search_stac_window(
+    bounds: str, start: str, end: str, cloud_limit: float, hour_bucket: int,
+) -> list[dict[str, Any]]:
+    response = requests.post(
+        EARTHSEARCH_STAC_URL,
+        json={
+            "collections": ["sentinel-2-l2a"],
+            "intersects": json.loads(bounds),
+            "datetime": f"{start}T00:00:00Z/{end}T23:59:59Z",
+            "query": {"eo:cloud_cover": {"lt": cloud_limit}},
+            "sortby": [{"field": "properties.eo:cloud_cover", "direction": "asc"}],
+            "limit": 5,
+        },
+        timeout=(5, 15),
+    )
+    response.raise_for_status()
+    features = response.json()["features"]
+    if not isinstance(features, list):
+        raise ValueError("EarthSearch returned an invalid feature list")
+    return features
 
 
 def _extract_scene_indices_on_grid(
@@ -319,17 +342,29 @@ def _clip_stats_for_mask(scene_data: dict[str, Any], mask: np.ndarray) -> dict[s
 
 
 def _load_cache() -> dict[str, Any]:
-    if not CACHE_PATH.exists():
-        return {}
     try:
-        return json.loads(CACHE_PATH.read_text(encoding="utf-8"))
-    except Exception:
+        stat = CACHE_PATH.stat()
+        return _read_cache(CACHE_PATH, stat.st_mtime_ns, stat.st_size)
+    except (OSError, ValueError):
         return {}
+
+
+@lru_cache(maxsize=2)
+def _read_cache(path: Path, modified_ns: int, size: int) -> dict[str, Any]:
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
 def _save_cache(cache: dict[str, Any]) -> None:
     CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
-    CACHE_PATH.write_text(json.dumps(cache, indent=2), encoding="utf-8")
+    with NamedTemporaryFile(dir=CACHE_PATH.parent, mode="w", encoding="utf-8", delete=False) as tmp:
+        path = Path(tmp.name)
+        try:
+            json.dump(cache, tmp, indent=2)
+            tmp.close()
+            path.replace(CACHE_PATH)
+        finally:
+            tmp.close()
+            path.unlink(missing_ok=True)
 
 
 def _control_polygons_near(center_lon: float, center_lat: float) -> list[tuple[str, Polygon]]:
@@ -347,7 +382,7 @@ def _control_polygons_near(center_lon: float, center_lat: float) -> list[tuple[s
     ]
 
 
-def fetch_and_cache_batch_observations(claims: list[dict[str, Any]]) -> dict[str, Any]:
+def fetch_and_cache_batch_observations(claims: list[dict[str, Any]], *, refresh: bool = False) -> dict[str, Any]:
     """Fetch real Sentinel-2 observations for all claims sharing an area or individually."""
     cache = _load_cache()
 
@@ -357,7 +392,7 @@ def fetch_and_cache_batch_observations(claims: list[dict[str, Any]]) -> dict[str
         geom_obj = json.loads(cl["geometry_geojson"]) if isinstance(cl["geometry_geojson"], str) else cl["geometry_geojson"]
         ghash = geometry_hash(geom_obj)
         existing = cache.get(code)
-        if existing and existing.get("geometry_hash") == ghash and existing.get("observations") is not None:
+        if not refresh and existing and existing.get("geometry_hash") == ghash and existing.get("observations"):
             continue
         parsed_claims.append((code, ghash, shape(geom_obj), cl))
 
@@ -395,10 +430,12 @@ def fetch_and_cache_batch_observations(claims: list[dict[str, Any]]) -> dict[str
                     "geometry_hash": ghash,
                     "retrieved_at_utc": datetime.now(timezone.utc).isoformat(),
                     "source": "sentinel-2-l2a (EarthSearch)",
+                    "fetch_status": "invalid_plot",
                     "error": str(exc),
                     "observations": [],
                     "control_observations": {},
                 }
+            _save_cache(cache)
             continue
 
         claim_masks: dict[str, np.ndarray] = {}
@@ -414,68 +451,106 @@ def fetch_and_cache_batch_observations(claims: list[dict[str, Any]]) -> dict[str
             utm_cg = _project_geom_to_utm(cgeom, epsg)
             ctrl_masks[cid] = geometry_mask([utm_cg], out_shape=(height, width), transform=transform, invert=True, all_touched=False)
 
-        items = _search_stac_seasonal_scenes(aoi_bbox, start_year=2019, max_cloud_cover_pct=35.0)
+        items, failed = _search_stac_seasonal_scenes(aoi_bbox, start_year=2019, max_cloud_cover_pct=35.0)
         per_claim_obs: dict[str, list[dict[str, Any]]] = {code: [] for code, _, _, _ in group}
         per_claim_ctrl: dict[str, dict[str, list[dict[str, Any]]]] = {
             code: {cid: [] for cid, _ in ctrl_polys} for code, _, _, _ in group
         }
 
-        for item in items:
-            try:
-                scene_data = _extract_scene_indices_on_grid(item, crs, transform, width, height, bounds_utm)
-            except Exception:
-                continue
-            if scene_data is None:
-                continue
+        previous_entries = {code: cache.get(code, {}) for code, _, _, _ in group}
+        known_scene_ids = [
+            {point["scene_id"] for point in previous_entries[code].get("observations", [])}
+            if previous_entries[code].get("geometry_hash") == ghash else set()
+            for code, ghash, _, _ in group
+        ]
+        shared_scene_ids = set.intersection(*known_scene_ids)
+        pending_items = [item for item in items if item.get("id") not in shared_scene_ids]
 
-            ctrl_stats_by_id = {cid: _clip_stats_for_mask(scene_data, cm) for cid, cm in ctrl_masks.items()}
-
-            for code, _, _, _ in group:
-                st = _clip_stats_for_mask(scene_data, claim_masks[code])
-                if st["clear_pixels"] == 0 or st["ndvi"] is None or st["mndwi"] is None:
-                    continue
-                per_claim_obs[code].append(
-                    {
-                        "date": scene_data["date_ym"],
-                        "acquisition_date": scene_data["acquisition_date"],
-                        "scene_id": scene_data["scene_id"],
-                        "stac_collection": "sentinel-2-l2a",
-                        "scene_cloud_cover_pct": scene_data["scene_cloud_cover_pct"],
-                        "aoi_pixels": st["aoi_pixels"],
-                        "clear_pixels": st["clear_pixels"],
-                        "valid_pixel_ratio": st["valid_pixel_ratio"],
-                        "ndvi": st["ndvi"],
-                        "mndwi": st["mndwi"],
+        def checkpoint(status: str | None) -> None:
+            now_iso = datetime.now(timezone.utc).isoformat()
+            for code, ghash, _, _ in group:
+                previous = previous_entries[code]
+                if previous.get("geometry_hash") == ghash:
+                    observations = _merge_observations(previous.get("observations", []), per_claim_obs[code])
+                    controls = {
+                        cid: _merge_observations(previous.get("control_observations", {}).get(cid, []), points)
+                        for cid, points in per_claim_ctrl[code].items()
                     }
-                )
-                for cid, cst in ctrl_stats_by_id.items():
-                    if cst["clear_pixels"] > 0 and cst["ndvi"] is not None:
-                        per_claim_ctrl[code][cid].append(
+                else:
+                    observations, controls = per_claim_obs[code], per_claim_ctrl[code]
+                cache[code] = {
+                    "fetch_status": status if status else ("ready" if observations else "no_imagery"),
+                    "claim_code": code,
+                    "geometry_hash": ghash,
+                    "retrieved_at_utc": now_iso,
+                    "source": "sentinel-2-l2a (EarthSearch COGs)",
+                    "utm_epsg": epsg,
+                    "aoi_pixels": int(np.sum(claim_masks[code])),
+                    "observations": observations,
+                    "control_observations": controls,
+                }
+            _save_cache(cache)
+
+        def read_scene(item: dict[str, Any]) -> tuple[dict[str, Any] | None, bool]:
+            try:
+                return _extract_scene_indices_on_grid(item, crs, transform, width, height, bounds_utm), False
+            except Exception:
+                return None, True
+
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            for start in range(0, len(pending_items), 3):
+                futures = [pool.submit(read_scene, item) for item in pending_items[start:start + 3]]
+                for future in as_completed(futures):
+                    scene_data, read_failed = future.result()
+                    failed |= read_failed
+                    if scene_data is None:
+                        continue
+                    ctrl_stats_by_id = {cid: _clip_stats_for_mask(scene_data, cm) for cid, cm in ctrl_masks.items()}
+
+                    for code, _, _, _ in group:
+                        st = _clip_stats_for_mask(scene_data, claim_masks[code])
+                        if st["clear_pixels"] == 0 or st["ndvi"] is None or st["mndwi"] is None:
+                            continue
+                        per_claim_obs[code].append(
                             {
                                 "date": scene_data["date_ym"],
                                 "acquisition_date": scene_data["acquisition_date"],
-                                "control_id": cid,
-                                "ndvi": cst["ndvi"],
-                                "mndwi": cst["mndwi"],
-                                "valid_pixel_ratio": cst["valid_pixel_ratio"],
+                                "scene_id": scene_data["scene_id"],
+                                "stac_collection": "sentinel-2-l2a",
+                                "scene_cloud_cover_pct": scene_data["scene_cloud_cover_pct"],
+                                "aoi_pixels": st["aoi_pixels"],
+                                "clear_pixels": st["clear_pixels"],
+                                "valid_pixel_ratio": st["valid_pixel_ratio"],
+                                "ndvi": st["ndvi"],
+                                "mndwi": st["mndwi"],
                             }
                         )
+                        for cid, cst in ctrl_stats_by_id.items():
+                            if cst["clear_pixels"] > 0 and cst["ndvi"] is not None:
+                                per_claim_ctrl[code][cid].append(
+                                    {
+                                        "date": scene_data["date_ym"],
+                                        "acquisition_date": scene_data["acquisition_date"],
+                                        "control_id": cid,
+                                        "ndvi": cst["ndvi"],
+                                        "mndwi": cst["mndwi"],
+                                        "valid_pixel_ratio": cst["valid_pixel_ratio"],
+                                    }
+                                )
+                    checkpoint("retrying")
 
-        now_iso = datetime.now(timezone.utc).isoformat()
-        for code, ghash, _, _ in group:
-            cache[code] = {
-                "claim_code": code,
-                "geometry_hash": ghash,
-                "retrieved_at_utc": now_iso,
-                "source": "sentinel-2-l2a (EarthSearch COGs)",
-                "utm_epsg": epsg,
-                "aoi_pixels": int(np.sum(claim_masks[code])),
-                "observations": per_claim_obs[code],
-                "control_observations": per_claim_ctrl[code],
-            }
-        _save_cache(cache)
+        checkpoint("retrying" if failed else None)
 
     return cache
+
+
+def _merge_observations(old: list[dict], new: list[dict]) -> list[dict]:
+    def season(point: dict) -> tuple[str, bool]:
+        day = point["acquisition_date"]
+        return day[:4], day[5:7] >= "06"
+
+    by_season = {season(point): point for point in old + new}
+    return [by_season[key] for key in sorted(by_season)]
 
 
 def get_real_observations_for_claim(

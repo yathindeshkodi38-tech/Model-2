@@ -9,7 +9,6 @@ VERDICT_RISK_WEIGHT = {
     "CONTRADICTED": 56.0,
     "DISPUTED": 52.0,
     "NOT YET VERIFIABLE": 34.0,
-    "INCONCLUSIVE": 26.0,
     "CONSISTENT": 10.0,
 }
 
@@ -21,6 +20,8 @@ def compute_audit_priority(
     overlap_info: dict[str, Any],
     gmw_eval: dict[str, Any],
     counterfactual: dict[str, Any],
+    *,
+    ambiguous_evidence: bool = False,
 ) -> tuple[float, str]:
     """Compute 0-100 audit_priority_score and a 1-line rationale."""
     area_ha = float(claim["area_hectares"])
@@ -46,17 +47,18 @@ def compute_audit_priority(
                 f"{area_ha:.1f} ha plot shows flat/negative NDVI divergence "
                 f"(DiD = {counterfactual['did_effect_size']:+.2f}) vs. matched controls."
             )
+    elif verdict == "NOT YET VERIFIABLE" and ambiguous_evidence:
+        base_risk = 26.0
+        voi = 8.0
+        reason = (
+            f"Ambiguous vegetation signal (ΔNDVI={counterfactual['delta_claim']:+.2f}, "
+            f"DiD={counterfactual['did_effect_size']:+.2f}); field transect verification recommended."
+        )
     elif verdict == "NOT YET VERIFIABLE":
         voi = 10.0 + (1.0 - sufficiency["evidence_sufficiency_score"]) * 8.0
         reason = (
             f"Low evidence sufficiency ({sufficiency['score_0_100']:.0f}/100); "
             f"field check needed to resolve observability gaps."
-        )
-    elif verdict == "INCONCLUSIVE":
-        voi = 8.0
-        reason = (
-            f"Inconclusive optical/DiD signal (ΔNDVI={counterfactual['delta_claim']:+.2f}, "
-            f"DiD={counterfactual['did_effect_size']:+.2f}); field transect verification recommended."
         )
     else:  # CONSISTENT
         voi = 4.0

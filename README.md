@@ -24,8 +24,8 @@ GeoJSON Claim Polygon (UI / Seeded SQLite DB)
    │     ├─ NearestNeighbors matching against mudflat controls (CTRL-MUD-01..05)
    │     └─ Validates DiD assumptions (pre ≥ 3, post ≥ 3, baseline match, parallel pre-trend)
    │
-   └─► 5-Verdict Decision Engine & Ledger (verdict.py, ledger.py)
-         ├─ Verdicts: DISPUTED | NOT YET VERIFIABLE | CONTRADICTED | CONSISTENT | INCONCLUSIVE
+   └─► 4-Verdict Decision Engine & Ledger (verdict.py, ledger.py)
+         ├─ Verdicts: DISPUTED | NOT YET VERIFIABLE | CONTRADICTED | CONSISTENT
          ├─ Indicative carbon shown only for CONSISTENT (withheld otherwise)
          └─ Human reviewer decisions & evidence signed into SHA-256 SQLite audit_ledger
 ```

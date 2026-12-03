@@ -25,6 +25,19 @@ CREATE TABLE IF NOT EXISTS claims (
     community_notes TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS satellite_fetch_jobs (
+    claim_code TEXT PRIMARY KEY REFERENCES claims(claim_code) ON DELETE CASCADE,
+    status TEXT NOT NULL DEFAULT 'queued',
+    attempts INTEGER NOT NULL DEFAULT 0,
+    next_run REAL NOT NULL,
+    lease_token TEXT,
+    last_duration_ms INTEGER,
+    completed_runs INTEGER NOT NULL DEFAULT 0,
+    recovered_runs INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_satellite_fetch_due ON satellite_fetch_jobs(next_run);
+
 CREATE TABLE IF NOT EXISTS time_series (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     claim_id INTEGER NOT NULL,

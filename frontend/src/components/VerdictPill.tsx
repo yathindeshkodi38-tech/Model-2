@@ -20,14 +20,6 @@ export const VERDICT_STYLES: Record<
     mapStroke: "#9F1239",
     label: "Contradicted",
   },
-  INCONCLUSIVE: {
-    bg: "bg-[#F1F5F9]",
-    border: "border-[#CBD5E1]",
-    text: "text-[#334155]",
-    mapFill: "#64748B",
-    mapStroke: "#334155",
-    label: "Inconclusive",
-  },
   "NOT YET VERIFIABLE": {
     bg: "bg-[#FFFBEB]",
     border: "border-[#FDE68A]",

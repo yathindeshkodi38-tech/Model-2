@@ -196,6 +196,29 @@ export function ClaimVerificationPage({
     return () => controller.abort();
   }, [selectedClaimId, retryCount]);
 
+  const fetchStatus = detail?.satellite_fetch_status;
+  useEffect(() => {
+    if (fetchStatus !== "queued" && fetchStatus !== "fetching" && fetchStatus !== "retrying") return;
+    if (detail?.claim_id !== selectedClaimId) return;
+
+    const controller = new AbortController();
+    let timer: number;
+    async function refresh() {
+      try {
+        const updated = await fetchClaimDetail(selectedClaimId, controller.signal);
+        if (!controller.signal.aborted) setDetail(updated);
+      } catch {
+        // Keep the dossier visible during transient polling failures.
+      }
+      if (!controller.signal.aborted) timer = window.setTimeout(refresh, 5000);
+    }
+    timer = window.setTimeout(refresh, 5000);
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+    };
+  }, [detail?.claim_id, fetchStatus, selectedClaimId]);
+
   const chartData = useMemo(() => {
     if (!detail) return [];
     return detail.time_series.map((pt) => ({
@@ -268,6 +291,15 @@ export function ClaimVerificationPage({
 
   const deltaClaim = stats.delta_claim ?? stats.post_planting_ndvi_delta;
   const deltaControls = stats.delta_controls_mean ?? 0;
+  const imageryStatus = fetchStatus && {
+    queued: "Satellite imagery queued",
+    fetching: "Fetching satellite imagery",
+    retrying: "Imagery fetch interrupted. Retrying automatically.",
+    ready: "Satellite imagery available",
+    no_imagery: "No usable imagery found. TideProof will check again.",
+    invalid_plot: "This plot exceeds the satellite processing limits. Check its boundary.",
+  }[fetchStatus];
+  const imageryPending = fetchStatus === "queued" || fetchStatus === "fetching" || fetchStatus === "retrying";
   const provenance = detail.satellite_provenance;
 
   return (
@@ -296,7 +328,9 @@ export function ClaimVerificationPage({
             </select>
             <div className="flex flex-wrap items-center gap-1.5 shrink-0">
               <span className="text-[11px] text-[#64748B]">Automated Recommendation:</span>
-              <VerdictPill verdict={detail.verdict} />
+              {imageryPending && detail.data_origin !== "real_sentinel2_observations"
+                ? <span role="status" className="text-xs text-[#92400E]">{imageryStatus}</span>
+                : <VerdictPill verdict={detail.verdict} />}
               {detail.stac_metadata ? (
                 <span
                   title={`Verified Element84 STAC Scene: ${detail.stac_metadata.scene_id} (${detail.stac_metadata.acquisition_date})`}
@@ -309,7 +343,7 @@ export function ClaimVerificationPage({
               ) : detail.data_origin === "pending_satellite_observations" ||
                 detail.data_origin === "insufficient_satellite_observations" ? (
                 <span className="px-2 py-0.5 rounded text-[10px] font-medium bg-[#FFFBEB] border border-[#FDE68A] text-[#92400E]">
-                  Insufficient Satellite Data
+                  {imageryPending ? "Evidence pending" : "Insufficient Satellite Data"}
                 </span>
               ) : (
                 <span className="px-2 py-0.5 rounded text-[10px] font-medium bg-[#F8FAFC] border border-[#E2E8F0] text-[#64748B]">
@@ -579,6 +613,7 @@ export function ClaimVerificationPage({
                 </h2>
               </div>
               <span className="text-[11px] font-mono-code text-[#64748B]">
+                {imageryStatus && <span role="status" className="block">{imageryStatus}</span>}
                 Origin: {provenance?.data_origin ?? detail.data_origin ?? "synthetic_demo"}
               </span>
             </div>
@@ -853,7 +888,9 @@ export function ClaimVerificationPage({
                       official_decision: entryKind === "DECISION" ? officialDecision : undefined,
                       note: decisionNote.trim(),
                     });
-                    setDetail(res.claim_detail);
+                    setDetail((current) => current?.claim_id === res.claim_detail.claim_id
+                      ? { ...res.claim_detail, satellite_fetch_status: current.satellite_fetch_status }
+                      : current);
                     setDecisionNote("");
                     setActionToast({
                       message: `${entryKind === "DECISION" ? "Official verification decision" : "Verification note"} signed to Block #${res.ledger_block.block_index}`,
@@ -973,7 +1010,9 @@ export function ClaimVerificationPage({
                             req.id,
                             "RESOLVED"
                           );
-                          setDetail(res.claim_detail);
+                          setDetail((current) => current?.claim_id === res.claim_detail.claim_id
+                      ? { ...res.claim_detail, satellite_fetch_status: current.satellite_fetch_status }
+                      : current);
                         }}
                         className="px-2.5 py-1 rounded border border-[#0F766E] text-[#0F766E] hover:bg-[#F0FDFA] text-[11px] font-medium cursor-pointer"
                       >
@@ -997,7 +1036,9 @@ export function ClaimVerificationPage({
                       detail.claim_id,
                       evidenceRequestNote.trim()
                     );
-                    setDetail(res.claim_detail);
+                    setDetail((current) => current?.claim_id === res.claim_detail.claim_id
+                      ? { ...res.claim_detail, satellite_fetch_status: current.satellite_fetch_status }
+                      : current);
                     setEvidenceRequestNote("");
                     setActionToast({
                       message: `Evidence request issued on Block #${res.ledger_block.block_index}`,
@@ -1185,7 +1226,9 @@ export function ClaimVerificationPage({
                         sapling_count: saplingInput ? Number(saplingInput) : undefined,
                         survival_notes: survivalNotes.trim(),
                       });
-                      setDetail(res.claim_detail);
+                      setDetail((current) => current?.claim_id === res.claim_detail.claim_id
+                      ? { ...res.claim_detail, satellite_fetch_status: current.satellite_fetch_status }
+                      : current);
                       setShowEvidenceForm(false);
                       setSurvivalNotes("");
                       setSaplingInput("");
@@ -1389,7 +1432,9 @@ export function ClaimVerificationPage({
                           detail.claim_id,
                           "Reconciled area, sapling count, and planting date verified against Forest Dept registry."
                         );
-                        setDetail(res.claim_detail);
+                        setDetail((current) => current?.claim_id === res.claim_detail.claim_id
+                      ? { ...res.claim_detail, satellite_fetch_status: current.satellite_fetch_status }
+                      : current);
                         setActionToast({
                           message: `Reconciliation signed off on Block #${res.ledger_block.block_index}`,
                           hash: res.ledger_block.block_hash,
@@ -1576,14 +1621,18 @@ export function ClaimVerificationPage({
               </>
             )}
 
-            <ul className="space-y-1.5 text-xs text-[#475569] list-disc pl-4 leading-relaxed">
-              {detail.indicative_carbon.assumptions.map((a, i) => (
-                <li key={i}>{a}</li>
-              ))}
-            </ul>
-            <p className="text-[11px] text-[#64748B] leading-relaxed border-t border-[#E2E8F0] pt-2.5">
-              {detail.indicative_carbon.uncertainty_note}
-            </p>
+            {detail.indicative_carbon.status !== "withheld" && (
+              <>
+                <ul className="space-y-1.5 text-xs text-[#475569] list-disc pl-4 leading-relaxed">
+                  {detail.indicative_carbon.assumptions.map((a, i) => (
+                    <li key={i}>{a}</li>
+                  ))}
+                </ul>
+                <p className="text-[11px] text-[#64748B] leading-relaxed border-t border-[#E2E8F0] pt-2.5">
+                  {detail.indicative_carbon.uncertainty_note}
+                </p>
+              </>
+            )}
           </section>
 
           {/* Limitations & Scope */}

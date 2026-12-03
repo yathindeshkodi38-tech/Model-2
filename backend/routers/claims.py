@@ -19,6 +19,7 @@ from backend.services.auth import (
     get_optional_user,
     require_roles,
 )
+from backend.services.satellite_jobs import get_fetch_status, queue_claim
 from backend.services.evaluator import (
     get_cached_claim_detail,
     get_cached_claims,
@@ -327,6 +328,7 @@ def create_claim(
                 f"Initial community portal submission by {user['display_name']}: {payload.community_notes.strip()}",
             ),
         )
+        queue_claim(conn, claim_code)
         conn.commit()
 
     actor_label = f"{user['display_name']} ({user['role']})"
@@ -359,7 +361,7 @@ def get_claim_detail(
     user: dict[str, Any] | None = Depends(get_optional_user),
 ) -> dict[str, Any]:
     """Return the full evidentiary dossier for a single claim with role-based scoping."""
-    detail = get_cached_claim_detail(claim_id, fetch_live_if_missing=True)
+    detail = get_cached_claim_detail(claim_id)
     if detail is None:
         raise HTTPException(status_code=404, detail=f"Claim '{claim_id}' not found")
 
@@ -375,7 +377,8 @@ def get_claim_detail(
         )
     if user["role"] == "carbon_buyer":
         return _sanitize_detail_for_unauth(detail)
-    return detail
+    status = get_fetch_status(claim_id, detail.get("data_origin") == "real_sentinel2_observations")
+    return {**detail, "satellite_fetch_status": status}
 
 
 @router.post("/{claim_id}/community-evidence")

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from collections import defaultdict
 from pathlib import Path
+from threading import Lock
 from typing import Any
 
 from backend.database import get_connection
@@ -13,7 +14,6 @@ from backend.services.counterfactual import run_counterfactual_analysis
 from backend.services.disturbance import evaluate_disturbance_recovery
 from backend.services.reconciliation import reconcile_sources
 from backend.services.satellite_observations import (
-    fetch_and_cache_batch_observations,
     get_real_observations_for_claim,
 )
 from backend.services.spatial import detect_overlaps, evaluate_gmw_baseline, get_centroid
@@ -21,6 +21,7 @@ from backend.services.sufficiency import evaluate_sufficiency
 from backend.services.verdict import evaluate_verdict
 
 
+_CACHE_LOCK = Lock()
 _CACHE: dict[str, Any] = {
     "claims": None,
     "by_id": None,
@@ -30,6 +31,11 @@ _CACHE: dict[str, Any] = {
 
 def warm_cache(db_path: Path | None = None) -> None:
     """Precompute and cache all evaluated claims, overlaps, counterfactuals, and GMW features."""
+    with _CACHE_LOCK:
+        _rebuild_cache(db_path)
+
+
+def _rebuild_cache(db_path: Path | None) -> None:
     evaluated = evaluate_all_claims(db_path=db_path)
     with get_connection(db_path) as conn:
         gmw_rows = conn.execute(
@@ -62,24 +68,11 @@ def get_cached_claims(db_path: Path | None = None) -> list[dict[str, Any]]:
 def get_cached_claim_detail(
     claim_id: str,
     db_path: Path | None = None,
-    fetch_live_if_missing: bool = False,
 ) -> dict[str, Any] | None:
-    """Return claim dossier by ID, optionally fetching live Sentinel-2 data if uncached."""
+    """Return the evaluated claim without waiting for remote imagery."""
     if _CACHE["by_id"] is None:
         warm_cache(db_path=db_path)
-
-    detail = _CACHE["by_id"].get(claim_id)
-    if detail is None:
-        return None
-
-    if fetch_live_if_missing and detail.get("data_origin") == "insufficient_satellite_observations":
-        with get_connection(db_path) as conn:
-            row = conn.execute("SELECT * FROM claims WHERE claim_code = ?", (claim_id,)).fetchone()
-        if row is not None:
-            fetch_and_cache_batch_observations([dict(row)])
-            warm_cache(db_path=db_path)
-            detail = _CACHE["by_id"].get(claim_id)
-    return detail
+    return _CACHE["by_id"].get(claim_id)
 
 
 def get_cached_gmw_features(db_path: Path | None = None) -> list[dict[str, Any]]:
@@ -202,6 +195,7 @@ def evaluate_all_claims(db_path: Path | None = None) -> list[dict[str, Any]]:
             overlap_info,
             gmw_eval,
             counterfactual,
+            ambiguous_evidence=verdict_info["ambiguous_evidence"],
         )
 
         planting_year = int(claim["claimed_planting_date"][:4])

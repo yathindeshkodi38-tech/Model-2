@@ -1,7 +1,7 @@
 export type Verdict =
   | "CONSISTENT"
   | "CONTRADICTED"
-  | "INCONCLUSIVE"
+
   | "NOT YET VERIFIABLE"
   | "DISPUTED";
 
@@ -323,6 +323,7 @@ export interface WriteActionResponse {
 }
 
 export interface ClaimDetail extends ClaimSummary {
+  satellite_fetch_status?: "queued" | "fetching" | "retrying" | "ready" | "no_imagery" | "invalid_plot";
   community_name?: string;
   claimed_planting_date?: string;
   community_notes?: string;
